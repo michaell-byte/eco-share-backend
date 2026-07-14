@@ -1,26 +1,23 @@
 const sequelize = require('../config/database');
-const { Item, Rental } = require('../models');
+const { Item, Rental, User } = require('../models');
 
+// --- Existing function (unchanged from your project) ---
 exports.createRental = async (data) => {
 
-  // mulai transaction
   const transaction = await sequelize.transaction();
 
   try {
 
-    // cek barang
     const item = await Item.findByPk(data.item_id);
 
     if (!item) {
       throw new Error('Barang tidak ditemukan');
     }
 
-    // cek stok
     if (item.stock <= 0) {
       throw new Error('Stok habis');
     }
 
-    // hitung jumlah hari
     const days = Math.ceil(
       (new Date(data.end_date) -
       new Date(data.start_date))
@@ -28,11 +25,9 @@ exports.createRental = async (data) => {
       (1000 * 60 * 60 * 24)
     );
 
-    // hitung total harga
     const totalPrice =
       days * item.price_per_day;
 
-    // buat rental
     const rental = await Rental.create({
 
       user_id: data.user_id,
@@ -43,26 +38,89 @@ exports.createRental = async (data) => {
 
     }, { transaction });
 
-    // kurangi stok
     item.stock -= 1;
 
-    // ubah status
     if (item.stock === 0) {
       item.status = 'rented';
     }
 
     await item.save({ transaction });
 
-    // commit transaction
     await transaction.commit();
 
     return rental;
 
   } catch (error) {
 
-    // rollback jika gagal
     await transaction.rollback();
 
+    throw error;
+  }
+};
+
+// --- NEW: riwayat transaksi untuk renter (miliknya sendiri) ---
+exports.listMyRentals = async (userId) => {
+  return await Rental.findAll({
+    where: { user_id: userId },
+    include: [{ model: Item, attributes: ['id', 'name', 'price_per_day'] }],
+    order: [['createdAt', 'DESC']]
+  });
+};
+
+// --- NEW: daftar penyewaan masuk untuk owner (atas barang miliknya) ---
+exports.listIncomingRentals = async (ownerId) => {
+  const ownedItems = await Item.findAll({
+    where: { owner_id: ownerId },
+    attributes: ['id']
+  });
+  const itemIds = ownedItems.map((i) => i.id);
+
+  if (itemIds.length === 0) return [];
+
+  return await Rental.findAll({
+    where: { item_id: itemIds },
+    include: [
+      { model: Item, attributes: ['id', 'name', 'price_per_day'] },
+      { model: User, attributes: ['id', 'name', 'email'] }
+    ],
+    order: [['createdAt', 'DESC']]
+  });
+};
+
+// --- NEW: tandai rental sebagai dikembalikan + kembalikan stok ---
+exports.returnRental = async (rentalId, userId) => {
+  const transaction = await sequelize.transaction();
+
+  try {
+    const rental = await Rental.findByPk(rentalId, { transaction });
+
+    if (!rental) {
+      throw new Error('Rental tidak ditemukan');
+    }
+
+    if (rental.user_id !== userId) {
+      throw new Error('Anda tidak berhak mengubah rental ini');
+    }
+
+    if (rental.status === 'returned') {
+      throw new Error('Rental ini sudah ditandai dikembalikan sebelumnya');
+    }
+
+    rental.status = 'returned';
+    await rental.save({ transaction });
+
+    const item = await Item.findByPk(rental.item_id, { transaction });
+    if (item) {
+      item.stock += 1;
+      item.status = 'available';
+      await item.save({ transaction });
+    }
+
+    await transaction.commit();
+    return rental;
+
+  } catch (error) {
+    await transaction.rollback();
     throw error;
   }
 };

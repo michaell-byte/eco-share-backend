@@ -1,5 +1,6 @@
 //eco share backend api
 const express = require('express');
+const cors = require('cors');
 
 const app = express();
 
@@ -18,6 +19,7 @@ const errorHandler =
 require('./middleware/errorMiddleware');
 
 // middleware json
+app.use(cors());
 app.use(express.json());
 
 // routes
